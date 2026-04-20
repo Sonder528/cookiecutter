@@ -183,8 +183,6 @@ def cookiecutter(
     # include checkout details in the context dict
     context['cookiecutter']['_checkout'] = checkout
 
-    dump(config_dict['replay_dir'], template_name, context)
-
     if preview:
         with import_patch:
             result = preview_files(
@@ -193,6 +191,7 @@ def cookiecutter(
                 output_dir=output_dir,
             )
     else:
+        dump(config_dict['replay_dir'], template_name, context)
         with import_patch:
             result = generate_files(
                 repo_dir=repo_dir,
