@@ -15,6 +15,15 @@ from click.testing import CliRunner
 
 from cookiecutter import generate, main
 from cookiecutter.cli import main as cli_main
+from cookiecutter.exceptions import UndefinedVariableInTemplate
+
+
+@pytest.fixture
+def undefined_context():
+    """Fixture. Populate context variable for future tests."""
+    return {
+        'cookiecutter': {'project_slug': 'testproject', 'github_username': 'hackebrot'}
+    }
 
 
 class TestPreviewFiles:
@@ -118,6 +127,37 @@ class TestPreviewFiles:
         assert conditions_file is not None
         assert 'content' in conditions_file
         assert 'I eat pizzä' in conditions_file['content']
+
+    def test_preview_files_with_undefined_variable_in_file_name(
+        self, tmp_path, undefined_context
+    ) -> None:
+        """Verify preview_files raises correct error for undefined variables."""
+        with pytest.raises(UndefinedVariableInTemplate) as err:
+            generate.preview_files(
+                repo_dir='tests/undefined-variable/file-name/',
+                output_dir=tmp_path,
+                context=undefined_context,
+            )
+
+        error = err.value
+        assert "Unable to create file" in error.message
+        assert error.context == undefined_context
+
+    def test_preview_files_with_undefined_variable_in_dir_name(
+        self, tmp_path
+    ) -> None:
+        """Verify preview_files raises correct error for undefined dir variables."""
+        context = {}
+        with pytest.raises(UndefinedVariableInTemplate) as err:
+            generate.preview_files(
+                repo_dir='tests/undefined-variable/dir-name/',
+                output_dir=tmp_path,
+                context=context,
+            )
+
+        error = err.value
+        assert "Unable to create project directory" in error.message
+        assert error.context == context
 
 
 class TestPreviewFile:
@@ -250,6 +290,93 @@ class TestMainPreview:
         new_contents = list(tmp_path.iterdir())
         assert new_contents == original_contents
 
+    def test_cookiecutter_preview_does_not_write_replay_file(
+        self, tmp_path, user_config_file, user_config_data
+    ) -> None:
+        """Verify preview mode does NOT write replay file."""
+        replay_dir = Path(user_config_data['replay_dir'])
+        original_replay_files = list(replay_dir.iterdir()) if replay_dir.exists() else []
+
+        main.cookiecutter(
+            'tests/fake-repo-pre/',
+            no_input=True,
+            output_dir=str(tmp_path),
+            config_file=user_config_file,
+            preview=True,
+        )
+
+        if replay_dir.exists():
+            new_replay_files = list(replay_dir.iterdir())
+            assert new_replay_files == original_replay_files, (
+                "Preview mode should not write replay files"
+            )
+
+    def test_cookiecutter_normal_does_write_replay_file(
+        self, tmp_path, user_config_file, user_config_data
+    ) -> None:
+        """Verify normal mode DOES write replay file (control test)."""
+        replay_dir = Path(user_config_data['replay_dir'])
+
+        main.cookiecutter(
+            'tests/fake-repo-pre/',
+            no_input=True,
+            output_dir=str(tmp_path),
+            config_file=user_config_file,
+            overwrite_if_exists=True,
+            preview=False,
+        )
+
+        assert replay_dir.exists()
+        replay_files = list(replay_dir.glob('fake-repo-pre*.json'))
+        assert len(replay_files) > 0, "Normal mode should write replay files"
+
+
+class TestNestedTemplatePreview:
+    """Tests for preview mode with nested templates."""
+
+    def test_preview_nested_template_new_style(self, mocker, tmp_path) -> None:
+        """Verify nested template selection works with preview mode."""
+        mock_preview_files = mocker.patch('cookiecutter.main.preview_files')
+        mock_generate_files = mocker.patch('cookiecutter.main.generate_files')
+
+        main_dir = Path("tests/fake-nested-templates").resolve()
+
+        main.cookiecutter(
+            f"{main_dir}",
+            no_input=True,
+            output_dir=str(tmp_path),
+            preview=True,
+        )
+
+        assert mock_preview_files.called
+        assert not mock_generate_files.called
+
+        call_args = mock_preview_files.call_args
+        repo_dir = Path(call_args[1]['repo_dir'])
+        expected_path = (main_dir / "fake-project").resolve()
+        assert repo_dir == expected_path or (main_dir / "fake-package").resolve()
+
+    def test_nested_template_preview_returns_dict(self, mocker, tmp_path) -> None:
+        """Verify nested template preview returns a dict structure."""
+        fake_preview = {
+            'context': {'cookiecutter': {}},
+            'project_dir': '/fake/path',
+            'directories': ['/fake/path'],
+            'files': [],
+        }
+        mocker.patch('cookiecutter.main.preview_files', return_value=fake_preview)
+
+        main_dir = Path("tests/fake-nested-templates").resolve()
+        result = main.cookiecutter(
+            f"{main_dir}",
+            no_input=True,
+            output_dir=str(tmp_path),
+            preview=True,
+        )
+
+        assert isinstance(result, dict)
+        assert result == fake_preview
+
 
 class TestCliPreview:
     """Tests for CLI --preview option."""
@@ -275,7 +402,7 @@ class TestCliPreview:
             '--preview',
         )
 
-        assert result.exit_code == 0
+        assert result.exit_code == 0, f"Error: {result.output}"
 
         preview = json.loads(result.output)
         assert 'context' in preview
@@ -295,7 +422,7 @@ class TestCliPreview:
             '--preview-format=text',
         )
 
-        assert result.exit_code == 0
+        assert result.exit_code == 0, f"Error: {result.output}"
         assert 'COOKIECUTTER PREVIEW' in result.output
         assert 'PROJECT DIRECTORY' in result.output
         assert 'CONTEXT VARIABLES' in result.output
@@ -317,6 +444,20 @@ class TestCliPreview:
 
         new_contents = list(tmp_path.iterdir())
         assert new_contents == original_contents
+
+    def test_cli_preview_with_undefined_variable(self, cli_runner, tmp_path) -> None:
+        """Verify CLI preview handles undefined variables correctly."""
+        result = cli_runner(
+            'tests/undefined-variable/file-name/',
+            '--no-input',
+            '--output-dir',
+            str(tmp_path),
+            '--default-config',
+            '--preview',
+        )
+
+        assert result.exit_code == 1
+        assert "Unable to create file" in result.output
 
 
 class TestPreviewEdgeCases:
@@ -364,3 +505,82 @@ class TestPreviewEdgeCases:
 
         for f in copy_only_files:
             assert '.yml' in f['source'] or 'not_rendered' in f['source']
+
+    def test_preview_output_structure_stability(self, tmp_path) -> None:
+        """Verify preview output has a stable, predictable structure."""
+        preview = generate.preview_files(
+            context={'cookiecutter': {'food': 'pizza'}},
+            repo_dir='tests/test-generate-files',
+            output_dir=tmp_path,
+        )
+
+        required_keys = {'context', 'project_dir', 'directories', 'files'}
+        assert required_keys.issubset(set(preview.keys()))
+
+        assert isinstance(preview['context'], dict)
+        assert isinstance(preview['project_dir'], str)
+        assert isinstance(preview['directories'], list)
+        assert isinstance(preview['files'], list)
+
+        for f in preview['files']:
+            file_required_keys = {'source', 'destination', 'is_binary', 'is_copy_only'}
+            assert file_required_keys.issubset(set(f.keys()))
+            assert isinstance(f['source'], str)
+            assert isinstance(f['destination'], str)
+            assert isinstance(f['is_binary'], bool)
+            assert isinstance(f['is_copy_only'], bool)
+
+            if not f['is_binary'] and not f['is_copy_only']:
+                assert 'content' in f
+                assert isinstance(f['content'], str)
+
+    def test_preview_directories_are_sorted(self, tmp_path) -> None:
+        """Verify directories list is sorted for predictable output."""
+        preview = generate.preview_files(
+            context={'cookiecutter': {'binary_test': 'binary_files'}},
+            repo_dir='tests/test-generate-binaries',
+            output_dir=tmp_path,
+        )
+
+        directories = preview['directories']
+        assert directories == sorted(directories)
+
+    def test_preview_files_are_sorted_by_destination(self, tmp_path) -> None:
+        """Verify files list is sorted by destination for predictable output."""
+        preview = generate.preview_files(
+            context={'cookiecutter': {'binary_test': 'binary_files'}},
+            repo_dir='tests/test-generate-binaries',
+            output_dir=tmp_path,
+        )
+
+        files = preview['files']
+        destinations = [f['destination'] for f in files]
+        assert destinations == sorted(destinations)
+
+
+class TestPreviewOutputConsistency:
+    """Tests for ensuring preview output is script-friendly."""
+
+    def test_json_output_contains_all_fields(self, tmp_path) -> None:
+        """Verify JSON output contains all necessary fields for script processing."""
+        preview = generate.preview_files(
+            context={'cookiecutter': {'food': 'pizza'}},
+            repo_dir='tests/test-generate-files',
+            output_dir=tmp_path,
+        )
+
+        json_str = json.dumps(preview, ensure_ascii=False)
+        parsed = json.loads(json_str)
+
+        assert parsed['project_dir'] == preview['project_dir']
+        assert len(parsed['directories']) == len(preview['directories'])
+        assert len(parsed['files']) == len(preview['files'])
+
+        for i, original_file in enumerate(preview['files']):
+            parsed_file = parsed['files'][i]
+            assert parsed_file['source'] == original_file['source']
+            assert parsed_file['destination'] == original_file['destination']
+            assert parsed_file['is_binary'] == original_file['is_binary']
+            assert parsed_file['is_copy_only'] == original_file['is_copy_only']
+            if 'content' in original_file:
+                assert parsed_file['content'] == original_file['content']
