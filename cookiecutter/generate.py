@@ -297,6 +297,233 @@ def render_and_create_dir(
     return dir_to_create, not output_dir_exists
 
 
+def render_dir_name(
+    dirname: str,
+    context: dict[str, Any],
+    output_dir: Path | str,
+    environment: Environment,
+) -> Path:
+    """Render name of a directory without creating it, return its path.
+
+    :param dirname: The directory name template to render.
+    :param context: The context for template rendering.
+    :param output_dir: The output directory base path.
+    :param environment: The Jinja2 environment.
+    :return: The rendered directory path as a Path object.
+    :raises EmptyDirNameException: If the rendered directory name is empty.
+    """
+    if not dirname or dirname == "":
+        msg = 'Error: directory name is empty'
+        raise EmptyDirNameException(msg)
+
+    name_tmpl = environment.from_string(dirname)
+    rendered_dirname = name_tmpl.render(**context)
+
+    return Path(output_dir, rendered_dirname)
+
+
+def preview_file(
+    project_dir: str,
+    infile: str,
+    context: dict[str, Any],
+    env: Environment,
+) -> dict[str, Any] | None:
+    """Preview a file without creating it.
+
+    :param project_dir: Absolute path to the resulting generated project.
+    :param infile: Input file to generate the file from. Relative to the root
+        template dir.
+    :param context: Dict for populating the cookiecutter's variables.
+    :param env: Jinja2 template execution environment.
+    :return: A dictionary with preview information, or None if the file would
+        be skipped or has an empty name.
+    """
+    logger.debug('Previewing file %s', infile)
+
+    outfile_tmpl = env.from_string(infile)
+    outfile = os.path.join(project_dir, outfile_tmpl.render(**context))
+    file_name_is_empty = os.path.isdir(outfile)
+    if file_name_is_empty:
+        logger.debug('The resulting file name is empty: %s', outfile)
+        return None
+
+    logger.debug('Would create file at %s', outfile)
+
+    is_binary_file = is_binary(infile)
+    preview: dict[str, Any] = {
+        'source': infile,
+        'destination': outfile,
+        'is_binary': is_binary_file,
+        'is_copy_only': False,
+    }
+
+    if is_binary_file:
+        logger.debug('Binary file would be copied: %s', infile)
+        return preview
+
+    infile_fwd_slashes = infile.replace(os.path.sep, '/')
+
+    try:
+        tmpl = env.get_template(infile_fwd_slashes)
+    except TemplateSyntaxError as exception:
+        exception.translated = False
+        raise
+
+    rendered_content = tmpl.render(**context)
+    preview['content'] = rendered_content
+
+    return preview
+
+
+def preview_files(
+    repo_dir: Path | str,
+    context: dict[str, Any] | None = None,
+    output_dir: Path | str = '.',
+) -> dict[str, Any]:
+    """Preview the project generation without creating files.
+
+    Returns a stable dictionary structure that can be used for:
+    - Human-readable output
+    - Script processing (JSON-serializable)
+    - Validation
+
+    :param repo_dir: Project template input directory.
+    :param context: Dict for populating the template's variables.
+    :param output_dir: Where to output the generated project dir into.
+    :return: A dictionary containing:
+        - 'context': The full context used for rendering
+        - 'project_dir': The absolute path of the project directory
+        - 'directories': List of all directories that would be created
+        - 'files': List of file previews, each containing:
+            - 'source': Source path relative to template
+            - 'destination': Absolute destination path
+            - 'is_binary': Whether the file is binary
+            - 'is_copy_only': Whether the file is copied without rendering
+            - 'content': Rendered content (only for text files)
+    """
+    context = context or OrderedDict([])
+
+    env = create_env_with_context(context)
+
+    template_dir = find_template(repo_dir, env)
+    logger.debug('Previewing project from %s...', template_dir)
+
+    unrendered_dir = os.path.split(template_dir)[1]
+    try:
+        project_dir = render_dir_name(unrendered_dir, context, output_dir, env)
+    except UndefinedError as err:
+        msg = f"Unable to create project directory '{unrendered_dir}'"
+        raise UndefinedVariableInTemplate(msg, err, context) from err
+
+    project_dir = os.path.abspath(project_dir)
+    logger.debug('Project directory would be %s', project_dir)
+
+    directories: list[str] = []
+    files: list[dict[str, Any]] = []
+
+    directories.append(str(project_dir))
+
+    with work_in(template_dir):
+        env.loader = FileSystemLoader(['.', '../templates'])
+
+        for root, dirs, files_list in os.walk('.'):
+            copy_dirs = []
+            render_dirs = []
+
+            for d in sorted(dirs):
+                d_ = os.path.normpath(os.path.join(root, d))
+                if is_copy_only_path(d_, context):
+                    logger.debug('Found copy only path %s', d)
+                    copy_dirs.append(d)
+                else:
+                    render_dirs.append(d)
+
+            for copy_dir in copy_dirs:
+                indir = os.path.normpath(os.path.join(root, copy_dir))
+                outdir = os.path.normpath(os.path.join(project_dir, indir))
+                outdir = env.from_string(outdir).render(**context)
+                logger.debug('Would copy dir %s to %s without rendering', indir, outdir)
+
+                for sub_root, sub_dirs, sub_files in os.walk(indir):
+                    for sub_d in sub_dirs:
+                        sub_dir_path = os.path.normpath(os.path.join(sub_root, sub_d))
+                        sub_outdir = os.path.normpath(
+                            os.path.join(project_dir, sub_dir_path)
+                        )
+                        sub_outdir = env.from_string(sub_outdir).render(**context)
+                        if sub_outdir not in directories:
+                            directories.append(sub_outdir)
+
+                    for sub_f in sorted(sub_files):
+                        sub_infile = os.path.normpath(os.path.join(sub_root, sub_f))
+                        sub_outfile = os.path.normpath(
+                            os.path.join(project_dir, sub_infile)
+                        )
+                        sub_outfile = env.from_string(sub_outfile).render(**context)
+
+                        file_preview: dict[str, Any] = {
+                            'source': sub_infile,
+                            'destination': sub_outfile,
+                            'is_binary': is_binary(sub_infile),
+                            'is_copy_only': True,
+                        }
+                        files.append(file_preview)
+
+            dirs[:] = render_dirs
+            for d in dirs:
+                unrendered_dir_path = os.path.join(project_dir, root, d)
+                try:
+                    rendered_dir = render_dir_name(
+                        unrendered_dir_path, context, output_dir, env
+                    )
+                    dir_str = str(rendered_dir)
+                    if dir_str not in directories:
+                        directories.append(dir_str)
+                except UndefinedError as err:
+                    _dir = os.path.relpath(unrendered_dir_path, output_dir)
+                    msg = f"Unable to create directory '{_dir}'"
+                    raise UndefinedVariableInTemplate(msg, err, context) from err
+
+            for f in sorted(files_list):
+                infile = os.path.normpath(os.path.join(root, f))
+                if is_copy_only_path(infile, context):
+                    outfile_tmpl = env.from_string(infile)
+                    outfile_rendered = outfile_tmpl.render(**context)
+                    outfile = os.path.join(project_dir, outfile_rendered)
+                    logger.debug(
+                        'Would copy file %s to %s without rendering', infile, outfile
+                    )
+
+                    file_preview = {
+                        'source': infile,
+                        'destination': outfile,
+                        'is_binary': is_binary(infile),
+                        'is_copy_only': True,
+                    }
+                    files.append(file_preview)
+                    continue
+
+                try:
+                    file_preview = preview_file(project_dir, infile, context, env)
+                    if file_preview is not None:
+                        files.append(file_preview)
+                except UndefinedError as err:
+                    msg = f"Unable to create file '{infile}'"
+                    raise UndefinedVariableInTemplate(msg, err, context) from err
+
+    directories = sorted(directories)
+    files = sorted(files, key=lambda x: x['destination'])
+
+    preview_result: dict[str, Any] = {
+        'context': context,
+        'project_dir': project_dir,
+        'directories': directories,
+        'files': files,
+    }
+
+    return preview_result
+
+
 def _run_hook_from_repo_dir(
     repo_dir: str,
     hook_name: str,

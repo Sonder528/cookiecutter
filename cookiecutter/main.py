@@ -16,7 +16,7 @@ from typing import Any
 
 from cookiecutter.config import get_user_config
 from cookiecutter.exceptions import InvalidModeException
-from cookiecutter.generate import generate_context, generate_files
+from cookiecutter.generate import generate_context, generate_files, preview_files
 from cookiecutter.hooks import run_pre_prompt_hook
 from cookiecutter.prompt import choose_nested_template, prompt_for_config
 from cookiecutter.replay import dump, load
@@ -41,7 +41,8 @@ def cookiecutter(
     skip_if_file_exists: bool = False,
     accept_hooks: bool = True,
     keep_project_on_failure: bool = False,
-) -> str:
+    preview: bool = False,
+) -> str | dict[str, Any]:
     """
     Run Cookiecutter just as if using it from the command line.
 
@@ -68,6 +69,9 @@ def cookiecutter(
     :param accept_hooks: Accept pre and post hooks if set to `True`.
     :param keep_project_on_failure: If `True` keep generated project directory even when
         generation fails
+    :param preview: If `True`, do not generate files. Instead, return a dictionary
+        containing the preview of what would be generated, including context,
+        directory structure, and file contents.
     """
     if replay and ((no_input is not False) or (extra_context is not None)):
         err_msg = (
@@ -158,6 +162,7 @@ def cookiecutter(
                 skip_if_file_exists=skip_if_file_exists,
                 accept_hooks=accept_hooks,
                 keep_project_on_failure=keep_project_on_failure,
+                preview=preview,
             )
         if context_for_prompting['cookiecutter']:
             context['cookiecutter'].update(
@@ -180,19 +185,25 @@ def cookiecutter(
 
     dump(config_dict['replay_dir'], template_name, context)
 
-    # Create project from local context and project template.
-    with import_patch:
-        result = generate_files(
-            repo_dir=repo_dir,
-            context=context,
-            overwrite_if_exists=overwrite_if_exists,
-            skip_if_file_exists=skip_if_file_exists,
-            output_dir=output_dir,
-            accept_hooks=accept_hooks,
-            keep_project_on_failure=keep_project_on_failure,
-        )
+    if preview:
+        with import_patch:
+            result = preview_files(
+                repo_dir=repo_dir,
+                context=context,
+                output_dir=output_dir,
+            )
+    else:
+        with import_patch:
+            result = generate_files(
+                repo_dir=repo_dir,
+                context=context,
+                overwrite_if_exists=overwrite_if_exists,
+                skip_if_file_exists=skip_if_file_exists,
+                output_dir=output_dir,
+                accept_hooks=accept_hooks,
+                keep_project_on_failure=keep_project_on_failure,
+            )
 
-    # Cleanup (if required)
     if cleanup:
         rmtree(repo_dir)
     if cleanup_base_repo_dir:
