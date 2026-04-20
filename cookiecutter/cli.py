@@ -84,6 +84,63 @@ def list_installed_templates(
         click.echo(f' * {name}')
 
 
+def _format_preview_text(preview: dict[str, Any]) -> None:
+    """Format preview output as human-readable text."""
+    click.echo('=' * 60)
+    click.echo('COOKIECUTTER PREVIEW')
+    click.echo('=' * 60)
+    click.echo('')
+
+    click.echo('--- PROJECT DIRECTORY ---')
+    click.echo(preview.get('project_dir', 'N/A'))
+    click.echo('')
+
+    click.echo('--- CONTEXT VARIABLES ---')
+    context = preview.get('context', {})
+    cookiecutter_ctx = context.get('cookiecutter', {})
+    for key, value in cookiecutter_ctx.items():
+        if not key.startswith('_'):
+            click.echo(f'  {key}: {value!r}')
+    click.echo('')
+
+    click.echo('--- DIRECTORY STRUCTURE ---')
+    directories = preview.get('directories', [])
+    for d in directories:
+        click.echo(f'  [DIR]  {d}')
+    click.echo('')
+
+    click.echo('--- FILES ---')
+    files = preview.get('files', [])
+    for f in files:
+        src = f.get('source', 'N/A')
+        dst = f.get('destination', 'N/A')
+        is_binary = f.get('is_binary', False)
+        is_copy_only = f.get('is_copy_only', False)
+
+        flags = []
+        if is_binary:
+            flags.append('binary')
+        if is_copy_only:
+            flags.append('copy-only')
+
+        flag_str = f' ({", ".join(flags)})' if flags else ''
+        click.echo(f'  [FILE] {src} -> {dst}{flag_str}')
+
+        if not is_binary and 'content' in f:
+            click.echo('')
+            content = f['content']
+            lines = content.split('\n')
+            for line in lines[:20]:
+                click.echo(f'    {line}')
+            if len(lines) > 20:
+                click.echo(f'    ... ({len(lines) - 20} more lines)')
+            click.echo('')
+
+    click.echo('=' * 60)
+    click.echo('END OF PREVIEW')
+    click.echo('=' * 60)
+
+
 @click.command(context_settings={"help_option_names": ['-h', '--help']})
 @click.version_option(__version__, '-V', '--version', message=version_msg())
 @click.argument('template', required=False)
@@ -168,6 +225,18 @@ def list_installed_templates(
     is_flag=True,
     help='Do not delete project folder on failure',
 )
+@click.option(
+    '--preview',
+    is_flag=True,
+    help='Preview the project generation without creating files. '
+    'Outputs JSON with directory structure, file paths, and rendered content.',
+)
+@click.option(
+    '--preview-format',
+    type=click.Choice(['json', 'text']),
+    default='json',
+    help='Output format for preview mode (default: json)',
+)
 def main(
     template: str,
     extra_context: dict[str, Any],
@@ -186,6 +255,8 @@ def main(
     replay_file: str | None,
     list_installed: bool,
     keep_project_on_failure: bool,
+    preview: bool,
+    preview_format: Literal['json', 'text'],
 ) -> None:
     """Create a project from a Cookiecutter project template (TEMPLATE).
 
@@ -216,7 +287,7 @@ def main(
         replay = replay_file
 
     try:
-        cookiecutter(
+        result = cookiecutter(
             template,
             checkout,
             no_input,
@@ -231,7 +302,13 @@ def main(
             skip_if_file_exists=skip_if_file_exists,
             accept_hooks=_accept_hooks,
             keep_project_on_failure=keep_project_on_failure,
+            preview=preview,
         )
+        if preview:
+            if preview_format == 'json':
+                click.echo(json.dumps(result, indent=2, sort_keys=True, ensure_ascii=False))
+            else:
+                _format_preview_text(result)
     except (
         ContextDecodingException,
         OutputDirExistsException,
