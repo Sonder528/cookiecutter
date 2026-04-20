@@ -444,6 +444,9 @@ def preview_files(
                 outdir = env.from_string(outdir).render(**context)
                 logger.debug('Would copy dir %s to %s without rendering', indir, outdir)
 
+                if outdir not in directories:
+                    directories.append(outdir)
+
                 for sub_root, sub_dirs, sub_files in os.walk(indir):
                     for sub_d in sub_dirs:
                         sub_dir_path = os.path.normpath(os.path.join(sub_root, sub_d))

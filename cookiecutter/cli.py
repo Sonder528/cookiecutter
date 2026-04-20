@@ -86,59 +86,125 @@ def list_installed_templates(
 
 def _format_preview_text(preview: dict[str, Any]) -> None:
     """Format preview output as human-readable text."""
-    click.echo('=' * 60)
+    import os
+
+    click.echo('=' * 70)
     click.echo('COOKIECUTTER PREVIEW')
-    click.echo('=' * 60)
+    click.echo('=' * 70)
     click.echo('')
 
-    click.echo('--- PROJECT DIRECTORY ---')
-    click.echo(preview.get('project_dir', 'N/A'))
+    project_dir = preview.get('project_dir', 'N/A')
+    click.echo('[Project Directory]')
+    click.echo(f'  {project_dir}')
     click.echo('')
 
-    click.echo('--- CONTEXT VARIABLES ---')
     context = preview.get('context', {})
     cookiecutter_ctx = context.get('cookiecutter', {})
-    for key, value in cookiecutter_ctx.items():
-        if not key.startswith('_'):
-            click.echo(f'  {key}: {value!r}')
-    click.echo('')
+    public_vars = {k: v for k, v in cookiecutter_ctx.items() if not k.startswith('_')}
+    
+    if public_vars:
+        click.echo('[Context Variables]')
+        max_key_len = max(len(k) for k in public_vars.keys()) if public_vars else 0
+        for key, value in public_vars.items():
+            padding = ' ' * (max_key_len - len(key))
+            click.echo(f'  {key}{padding} = {value!r}')
+        click.echo('')
 
-    click.echo('--- DIRECTORY STRUCTURE ---')
     directories = preview.get('directories', [])
-    for d in directories:
-        click.echo(f'  [DIR]  {d}')
-    click.echo('')
-
-    click.echo('--- FILES ---')
     files = preview.get('files', [])
-    for f in files:
-        src = f.get('source', 'N/A')
-        dst = f.get('destination', 'N/A')
-        is_binary = f.get('is_binary', False)
-        is_copy_only = f.get('is_copy_only', False)
 
-        flags = []
-        if is_binary:
-            flags.append('binary')
-        if is_copy_only:
-            flags.append('copy-only')
+    if directories or files:
+        click.echo('[Directory Structure]')
+        
+        dirs_rel = []
+        for d in directories:
+            if d == project_dir:
+                dirs_rel.append('.')
+            else:
+                rel = os.path.relpath(d, project_dir)
+                dirs_rel.append(rel if rel != '.' else '.')
+        dirs_rel = sorted(dirs_rel)
 
-        flag_str = f' ({", ".join(flags)})' if flags else ''
-        click.echo(f'  [FILE] {src} -> {dst}{flag_str}')
+        file_info = []
+        for f in files:
+            dst = f.get('destination', '')
+            try:
+                rel = os.path.relpath(dst, project_dir)
+            except ValueError:
+                rel = dst
+            file_info.append({
+                'rel_path': rel,
+                'is_binary': f.get('is_binary', False),
+                'is_copy_only': f.get('is_copy_only', False),
+                'content': f.get('content'),
+            })
+        file_info = sorted(file_info, key=lambda x: x['rel_path'])
 
-        if not is_binary and 'content' in f:
+        all_items = []
+        for d in dirs_rel:
+            all_items.append(('dir', d))
+        for f in file_info:
+            all_items.append(('file', f))
+        
+        all_items = sorted(all_items, key=lambda x: x[1] if x[0] == 'dir' else x[1]['rel_path'])
+
+        for item_type, item in all_items:
+            if item_type == 'dir':
+                rel_path = item
+                parts = rel_path.split(os.sep)
+                indent = '  ' * (len(parts) - 1) if rel_path != '.' else ''
+                name = parts[-1] if rel_path != '.' else project_dir
+                click.echo(f'{indent}{name}/')
+            else:
+                f = item
+                rel_path = f['rel_path']
+                parts = rel_path.split(os.sep)
+                indent = '  ' * (len(parts) - 1)
+                name = parts[-1]
+                
+                flags = []
+                if f['is_binary']:
+                    flags.append('binary')
+                if f['is_copy_only']:
+                    flags.append('copy-only')
+                flag_str = f' ({", ".join(flags)})' if flags else ''
+                
+                click.echo(f'{indent}{name}{flag_str}')
+
+        click.echo('')
+
+        files_with_content = [f for f in file_info if not f['is_binary'] and f['content']]
+        if files_with_content:
+            click.echo('[File Contents]')
+            click.echo('-' * 70)
+            
+            for f in files_with_content:
+                click.echo('')
+                click.echo(f'File: {f["rel_path"]}')
+                click.echo('-' * 40)
+                
+                content = f['content']
+                lines = content.split('\n')
+                
+                if len(lines) <= 50:
+                    for line in lines:
+                        click.echo(f'  {line}')
+                else:
+                    for line in lines[:20]:
+                        click.echo(f'  {line}')
+                    click.echo('')
+                    click.echo(f'  ... ({len(lines) - 40} more lines)')
+                    click.echo('')
+                    for line in lines[-20:]:
+                        click.echo(f'  {line}')
+            
             click.echo('')
-            content = f['content']
-            lines = content.split('\n')
-            for line in lines[:20]:
-                click.echo(f'    {line}')
-            if len(lines) > 20:
-                click.echo(f'    ... ({len(lines) - 20} more lines)')
-            click.echo('')
+            click.echo('-' * 70)
 
-    click.echo('=' * 60)
-    click.echo('END OF PREVIEW')
-    click.echo('=' * 60)
+    click.echo('')
+    click.echo('=' * 70)
+    click.echo(f'Preview complete: {len(directories)} directories, {len(files)} files')
+    click.echo('=' * 70)
 
 
 @click.command(context_settings={"help_option_names": ['-h', '--help']})
